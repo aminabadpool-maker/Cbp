@@ -220,7 +220,7 @@ static bool extract_gemini_text(const char *json_str, char **out_text) {
             search += 6;
             continue;
         }
-        p++; /* start of string value */
+        p++;
 
         const char *q = p;
         while (*q) {
@@ -243,7 +243,15 @@ static bool extract_gemini_text(const char *json_str, char **out_text) {
     return false;
 }
 
-void query_gemini(const char *prompt, const char *api_key) {
+static const char *resolve_model_name(void) {
+    const char *env_model = getenv("GEMINI_MODEL");
+    if (env_model && env_model[0] != '\0') {
+        return env_model;
+    }
+    return "gemini-1.5-flash";
+}
+
+void query_gemini(const char *prompt, const char *api_key, const char *model) {
     char *escaped_prompt = json_escape(prompt);
     if (!escaped_prompt) {
         fprintf(stderr, "[!] Error: Failed to allocate memory for escaped prompt.\n");
@@ -275,12 +283,24 @@ void query_gemini(const char *prompt, const char *api_key) {
         return;
     }
 
-    const char *url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent";
+    const char *url_prefix = "https://generativelanguage.googleapis.com/v1beta/models/";
+    const char *url_suffix = ":generateContent";
+    size_t url_len = strlen(url_prefix) + strlen(model) + strlen(url_suffix) + 1;
+    char *url = malloc(url_len);
+    if (!url) {
+        fprintf(stderr, "[!] Error: Failed to allocate URL buffer.\n");
+        curl_easy_cleanup(curl);
+        free(chunk.memory);
+        free(json_payload);
+        return;
+    }
+    snprintf(url, url_len, "%s%s%s", url_prefix, model, url_suffix);
 
     size_t key_header_len = strlen("x-goog-api-key: ") + strlen(api_key) + 1;
     char *key_header = malloc(key_header_len);
     if (!key_header) {
         fprintf(stderr, "[!] Error: Failed to allocate header buffer.\n");
+        free(url);
         curl_easy_cleanup(curl);
         free(chunk.memory);
         free(json_payload);
@@ -299,9 +319,9 @@ void query_gemini(const char *prompt, const char *api_key) {
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void *)&chunk);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Cbp-Client/1.2");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Cbp-Client/1.3");
 
-    printf("[*] Sending request to Gemini API via Cbp...\n");
+    printf("[*] Sending request to Gemini API (%s) via Cbp...\n", model);
     CURLcode res = curl_easy_perform(curl);
 
     if (res == CURLE_OK) {
@@ -319,6 +339,7 @@ void query_gemini(const char *prompt, const char *api_key) {
     curl_easy_cleanup(curl);
     curl_slist_free_all(headers);
     free(key_header);
+    free(url);
     free(chunk.memory);
     free(json_payload);
 }
@@ -336,12 +357,14 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    const char *model = resolve_model_name();
+
     if (curl_global_init(CURL_GLOBAL_ALL) != CURLE_OK) {
         fprintf(stderr, "[!] Error: Failed to initialize global libcurl state.\n");
         return 1;
     }
 
-    query_gemini(argv[1], api_key);
+    query_gemini(argv[1], api_key, model);
     curl_global_cleanup();
 
     return 0;
