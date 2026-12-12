@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <ctype.h>
 #include <curl/curl.h>
 
 struct MemoryStruct {
@@ -14,54 +15,312 @@ static size_t WriteMemoryCallback(void *contents, size_t size, size_t nmemb, voi
     struct MemoryStruct *mem = (struct MemoryStruct *)userp;
 
     char *ptr = realloc(mem->memory, mem->size + realsize + 1);
-    if(!ptr) return 0;
+    if (!ptr) {
+        fprintf(stderr, "[!] Error: Out of memory while receiving response.\n");
+        return 0;
+    }
 
     mem->memory = ptr;
     memcpy(&(mem->memory[mem->size]), contents, realsize);
     mem->size += realsize;
-    mem->memory[mem->size] = 0;
+    mem->memory[mem->size] = '\0';
 
     return realsize;
 }
 
-void query_gemini(const char* prompt, const char* api_key) {
-    CURL *curl = curl_easy_init();
-    if(!curl) return;
+static char *json_escape(const char *input) {
+    if (!input) return NULL;
 
-    struct MemoryStruct chunk = { malloc(1), 0 };
+    size_t extra = 0;
+    for (const unsigned char *p = (const unsigned char *)input; *p; p++) {
+        switch (*p) {
+            case '"':
+            case '\\':
+            case '\n':
+            case '\r':
+            case '\t':
+                extra += 1;
+                break;
+            default:
+                if (*p < 0x20) {
+                    extra += 5;
+                }
+                break;
+        }
+    }
+
+    size_t len = strlen(input);
+    char *out = malloc(len + extra + 1);
+    if (!out) return NULL;
+
+    size_t j = 0;
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)input[i];
+        switch (c) {
+            case '"':  out[j++] = '\\'; out[j++] = '"';  break;
+            case '\\': out[j++] = '\\'; out[j++] = '\\'; break;
+            case '\n': out[j++] = '\\'; out[j++] = 'n';  break;
+            case '\r': out[j++] = '\\'; out[j++] = 'r';  break;
+            case '\t': out[j++] = '\\'; out[j++] = 't';  break;
+            default:
+                if (c < 0x20) {
+                    j += (size_t)snprintf(out + j, 7, "\\u%04x", c);
+                } else {
+                    out[j++] = (char)c;
+                }
+                break;
+        }
+    }
+    out[j] = '\0';
+    return out;
+}
+
+static char *build_json_payload(const char *escaped_prompt) {
+    const char *prefix = "{\"contents\": [{\"parts\": [{\"text\": \"";
+    const char *suffix = "\"}]}]}";
+
+    size_t total_len = strlen(prefix) + strlen(escaped_prompt) + strlen(suffix) + 1;
+    char *payload = malloc(total_len);
+    if (!payload) return NULL;
+
+    snprintf(payload, total_len, "%s%s%s", prefix, escaped_prompt, suffix);
+    return payload;
+}
+
+static int hex_val(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static bool parse_hex4(const char *s, unsigned int *out) {
+    unsigned int val = 0;
+    for (int i = 0; i < 4; i++) {
+        int hv = hex_val(s[i]);
+        if (hv < 0) return false;
+        val = (val << 4) | (unsigned int)hv;
+    }
+    *out = val;
+    return true;
+}
+
+static void append_utf8(char **buf, size_t *len, size_t *cap, unsigned int cp) {
+    unsigned char utf8[4];
+    size_t n = 0;
+
+    if (cp <= 0x7F) {
+        utf8[0] = (unsigned char)cp;
+        n = 1;
+    } else if (cp <= 0x7FF) {
+        utf8[0] = (unsigned char)(0xC0 | ((cp >> 6) & 0x1F));
+        utf8[1] = (unsigned char)(0x80 | (cp & 0x3F));
+        n = 2;
+    } else if (cp <= 0xFFFF) {
+        utf8[0] = (unsigned char)(0xE0 | ((cp >> 12) & 0x0F));
+        utf8[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+        utf8[2] = (unsigned char)(0x80 | (cp & 0x3F));
+        n = 3;
+    } else if (cp <= 0x10FFFF) {
+        utf8[0] = (unsigned char)(0xF0 | ((cp >> 18) & 0x07));
+        utf8[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
+        utf8[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
+        utf8[3] = (unsigned char)(0x80 | (cp & 0x3F));
+        n = 4;
+    }
+
+    if (n == 0) return;
+
+    if (*len + n + 1 > *cap) {
+        size_t new_cap = (*cap == 0) ? 256 : (*cap * 2);
+        while (new_cap < *len + n + 1) {
+            new_cap *= 2;
+        }
+        char *tmp = realloc(*buf, new_cap);
+        if (!tmp) return;
+        *buf = tmp;
+        *cap = new_cap;
+    }
+
+    memcpy(*buf + *len, utf8, n);
+    *len += n;
+    (*buf)[*len] = '\0';
+}
+
+static char *json_unescape_string(const char *start, const char *end) {
+    size_t cap = (size_t)(end - start) + 16;
+    char *out = malloc(cap);
+    if (!out) return NULL;
+    size_t len = 0;
+    out[0] = '\0';
+
+    const char *p = start;
+    while (p < end) {
+        if (*p == '\\' && (p + 1) < end) {
+            p++;
+            switch (*p) {
+                case '"':  append_utf8(&out, &len, &cap, '"');  p++; break;
+                case '\\': append_utf8(&out, &len, &cap, '\\'); p++; break;
+                case '/':  append_utf8(&out, &len, &cap, '/');  p++; break;
+                case 'b':  append_utf8(&out, &len, &cap, '\b'); p++; break;
+                case 'f':  append_utf8(&out, &len, &cap, '\f'); p++; break;
+                case 'n':  append_utf8(&out, &len, &cap, '\n'); p++; break;
+                case 'r':  append_utf8(&out, &len, &cap, '\r'); p++; break;
+                case 't':  append_utf8(&out, &len, &cap, '\t'); p++; break;
+                case 'u': {
+                    if ((p + 4) < end) {
+                        unsigned int cp = 0;
+                        if (parse_hex4(p + 1, &cp)) {
+                            p += 5;
+                            if (cp >= 0xD800 && cp <= 0xDBFF && (p + 6) <= end &&
+                                p[0] == '\\' && p[1] == 'u') {
+                                unsigned int low = 0;
+                                if (parse_hex4(p + 2, &low) && low >= 0xDC00 && low <= 0xDFFF) {
+                                    cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
+                                    p += 6;
+                                }
+                            }
+                            append_utf8(&out, &len, &cap, cp);
+                            break;
+                        }
+                    }
+                    append_utf8(&out, &len, &cap, (unsigned char)*p);
+                    p++;
+                    break;
+                }
+                default:
+                    append_utf8(&out, &len, &cap, (unsigned char)*p);
+                    p++;
+                    break;
+            }
+        } else {
+            append_utf8(&out, &len, &cap, (unsigned char)*p);
+            p++;
+        }
+    }
+
+    return out;
+}
+
+static bool extract_gemini_text(const char *json_str, char **out_text) {
+    if (!json_str || !out_text) return false;
+    *out_text = NULL;
+
+    const char *search = json_str;
+    while ((search = strstr(search, "\"text\"")) != NULL) {
+        const char *p = search + 6;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p != ':') {
+            search += 6;
+            continue;
+        }
+        p++;
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (*p != '"') {
+            search += 6;
+            continue;
+        }
+        p++; /* start of string value */
+
+        const char *q = p;
+        while (*q) {
+            if (*q == '\\') {
+                if (*(q + 1) != '\0') {
+                    q += 2;
+                    continue;
+                }
+                break;
+            }
+            if (*q == '"') {
+                *out_text = json_unescape_string(p, q);
+                return (*out_text != NULL);
+            }
+            q++;
+        }
+        search += 6;
+    }
+
+    return false;
+}
+
+void query_gemini(const char *prompt, const char *api_key) {
+    char *escaped_prompt = json_escape(prompt);
+    if (!escaped_prompt) {
+        fprintf(stderr, "[!] Error: Failed to allocate memory for escaped prompt.\n");
+        return;
+    }
+
+    char *json_payload = build_json_payload(escaped_prompt);
+    free(escaped_prompt);
+    if (!json_payload) {
+        fprintf(stderr, "[!] Error: Failed to allocate memory for JSON payload.\n");
+        return;
+    }
+
+    struct MemoryStruct chunk;
+    chunk.memory = malloc(1);
+    chunk.size = 0;
+    if (!chunk.memory) {
+        fprintf(stderr, "[!] Error: Failed to allocate response buffer.\n");
+        free(json_payload);
+        return;
+    }
+    chunk.memory[0] = '\0';
+
+    CURL *curl = curl_easy_init();
+    if (!curl) {
+        fprintf(stderr, "[!] Error: Failed to initialize libcurl.\n");
+        free(chunk.memory);
+        free(json_payload);
+        return;
+    }
 
     const char *url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent";
 
-    char json_payload[2048];
-    snprintf(json_payload, sizeof(json_payload),
-        "{\"contents\": [{\"parts\": [{\"text\": \"%s\"}]}]}", prompt);
-
-    char key_header[512];
-    snprintf(key_header, sizeof(key_header), "x-goog-api-key: %s", api_key);
+    size_t key_header_len = strlen("x-goog-api-key: ") + strlen(api_key) + 1;
+    char *key_header = malloc(key_header_len);
+    if (!key_header) {
+        fprintf(stderr, "[!] Error: Failed to allocate header buffer.\n");
+        curl_easy_cleanup(curl);
+        free(chunk.memory);
+        free(json_payload);
+        return;
+    }
+    snprintf(key_header, key_header_len, "x-goog-api-key: %s", api_key);
 
     struct curl_slist *headers = NULL;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
-    headers = curl_slist_append(headers, key_header);
+    struct curl_slist *tmp1 = curl_slist_append(headers, "Content-Type: application/json");
+    if (tmp1) headers = tmp1;
+    struct curl_slist *tmp2 = curl_slist_append(headers, key_header);
+    if (tmp2) headers = tmp2;
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, json_payload);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void *)&chunk);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Cbp-Client/1.0");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Cbp-Client/1.2");
 
     printf("[*] Sending request to Gemini API via Cbp...\n");
     CURLcode res = curl_easy_perform(curl);
 
-    if(res == CURLE_OK) {
-        printf("\n--- Gemini Response ---\n%s\n-----------------------\n", chunk.memory);
+    if (res == CURLE_OK) {
+        char *clean_text = NULL;
+        if (extract_gemini_text(chunk.memory, &clean_text)) {
+            printf("\n%s\n", clean_text);
+            free(clean_text);
+        } else {
+            printf("\n--- Gemini Response ---\n%s\n-----------------------\n", chunk.memory);
+        }
     } else {
         fprintf(stderr, "[!] Request failed: %s\n", curl_easy_strerror(res));
     }
 
     curl_easy_cleanup(curl);
     curl_slist_free_all(headers);
+    free(key_header);
     free(chunk.memory);
+    free(json_payload);
 }
 
 int main(int argc, char *argv[]) {
@@ -70,14 +329,18 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    const char* api_key = getenv("GEMINI_API_KEY");
+    const char *api_key = getenv("GEMINI_API_KEY");
     if (!api_key || strlen(api_key) == 0) {
         printf("[!] Error: GEMINI_API_KEY environment variable is not set.\n");
         printf("    Run: export GEMINI_API_KEY='your_api_key'\n");
         return 1;
     }
 
-    curl_global_init(CURL_GLOBAL_ALL);
+    if (curl_global_init(CURL_GLOBAL_ALL) != CURLE_OK) {
+        fprintf(stderr, "[!] Error: Failed to initialize global libcurl state.\n");
+        return 1;
+    }
+
     query_gemini(argv[1], api_key);
     curl_global_cleanup();
 
