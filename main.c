@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include <ctype.h>
+#include <unistd.h>
 #include <curl/curl.h>
 
 struct MemoryStruct {
@@ -251,6 +252,69 @@ static const char *resolve_model_name(void) {
     return "gemini-1.5-flash";
 }
 
+static char *read_stream_all(FILE *fp) {
+    size_t cap = 1024;
+    size_t len = 0;
+    char *buf = malloc(cap);
+    if (!buf) return NULL;
+    buf[0] = '\0';
+
+    char tmp[1024];
+    while (true) {
+        size_t n = fread(tmp, 1, sizeof(tmp), fp);
+        if (n > 0) {
+            if (len + n + 1 > cap) {
+                size_t new_cap = cap * 2;
+                while (new_cap < len + n + 1) {
+                    new_cap *= 2;
+                }
+                char *grown = realloc(buf, new_cap);
+                if (!grown) {
+                    free(buf);
+                    return NULL;
+                }
+                buf = grown;
+                cap = new_cap;
+            }
+            memcpy(buf + len, tmp, n);
+            len += n;
+            buf[len] = '\0';
+        }
+        if (n < sizeof(tmp)) {
+            if (ferror(fp)) {
+                free(buf);
+                return NULL;
+            }
+            break;
+        }
+    }
+
+    return buf;
+}
+
+static char *read_file_all(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        fprintf(stderr, "[!] Error: Cannot open prompt file '%s'.\n", path);
+        return NULL;
+    }
+    char *content = read_stream_all(fp);
+    fclose(fp);
+    if (!content) {
+        fprintf(stderr, "[!] Error: Failed while reading prompt file '%s'.\n", path);
+        return NULL;
+    }
+    return content;
+}
+
+static void trim_trailing_newlines(char *s) {
+    if (!s) return;
+    size_t len = strlen(s);
+    while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r')) {
+        s[--len] = '\0';
+    }
+}
+
 void query_gemini(const char *prompt, const char *api_key, const char *model) {
     char *escaped_prompt = json_escape(prompt);
     if (!escaped_prompt) {
@@ -319,7 +383,7 @@ void query_gemini(const char *prompt, const char *api_key, const char *model) {
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void *)&chunk);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Cbp-Client/1.3");
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, "Cbp-Client/1.4");
 
     printf("[*] Sending request to Gemini API (%s) via Cbp...\n", model);
     CURLcode res = curl_easy_perform(curl);
@@ -345,8 +409,36 @@ void query_gemini(const char *prompt, const char *api_key, const char *model) {
 }
 
 int main(int argc, char *argv[]) {
-    if (argc < 2) {
-        printf("Usage: %s \"Your prompt here\"\n", argv[0]);
+    char *prompt_buf = NULL;
+    const char *prompt = NULL;
+
+    if (argc >= 3 && strcmp(argv[1], "-f") == 0) {
+        prompt_buf = read_file_all(argv[2]);
+        if (!prompt_buf) return 1;
+        trim_trailing_newlines(prompt_buf);
+        prompt = prompt_buf;
+    } else if (argc >= 2 && strcmp(argv[1], "-") != 0) {
+        prompt = argv[1];
+    } else {
+        if (isatty(STDIN_FILENO)) {
+            printf("Usage:\n");
+            printf("  %s \"Your prompt here\"\n", argv[0]);
+            printf("  %s -f path/to/prompt.txt\n", argv[0]);
+            printf("  echo \"Your prompt\" | %s\n", argv[0]);
+            return 1;
+        }
+        prompt_buf = read_stream_all(stdin);
+        if (!prompt_buf) {
+            fprintf(stderr, "[!] Error: Failed to read prompt from stdin.\n");
+            return 1;
+        }
+        trim_trailing_newlines(prompt_buf);
+        prompt = prompt_buf;
+    }
+
+    if (!prompt || prompt[0] == '\0') {
+        fprintf(stderr, "[!] Error: Prompt is empty.\n");
+        free(prompt_buf);
         return 1;
     }
 
@@ -354,6 +446,7 @@ int main(int argc, char *argv[]) {
     if (!api_key || strlen(api_key) == 0) {
         printf("[!] Error: GEMINI_API_KEY environment variable is not set.\n");
         printf("    Run: export GEMINI_API_KEY='your_api_key'\n");
+        free(prompt_buf);
         return 1;
     }
 
@@ -361,11 +454,13 @@ int main(int argc, char *argv[]) {
 
     if (curl_global_init(CURL_GLOBAL_ALL) != CURLE_OK) {
         fprintf(stderr, "[!] Error: Failed to initialize global libcurl state.\n");
+        free(prompt_buf);
         return 1;
     }
 
-    query_gemini(argv[1], api_key, model);
+    query_gemini(prompt, api_key, model);
     curl_global_cleanup();
+    free(prompt_buf);
 
     return 0;
 }
