@@ -1,29 +1,33 @@
 # Cbp
 
-کلاینت خط فرمان سبک به زبان **C** (با استفاده از `libcurl`) برای ارسال پرامپت به **Gemini API** و استخراج متن پاسخ در محیط‌های لینوکس و Termux.
+Lightweight C CLI client for the Gemini API using libcurl with minimal runtime dependencies.
 
-## ویژگی‌ها
+## Build
 
-* ارسال درخواست JSON به Gemini API با ایمن‌سازی ورودی (`json_escape`).
-* استخراج و رمزگشایی متن پاسخ مدل (`extract_gemini_text`) به همراه پشتیبانی از UTF-8.
-* انتخاب مدل از طریق متغیر محیطی `GEMINI_MODEL` (پیش‌فرض: `gemini-1.5-flash`).
-* مدیریت خطای تخصیص حافظه و نادیده گرفتن باینری `cbp` در `.gitignore`.
+    make
 
-## پیش‌نیازها
+## Environment Variables
 
-* کامپایلر `gcc` و ابزار `make`
-* کتابخانه `libcurl`
+- GEMINI_API_KEY: Your Gemini API key (required).
+- GEMINI_MODEL: Target Gemini model name (optional; defaults to gemini-1.5-flash).
 
-## کامپایل
+## Usage
 
-make
+### 1. Direct prompt argument
 
-## تنظیم متغیرها و اجرا
+    export GEMINI_API_KEY="your_api_key"
+    export GEMINI_MODEL="gemini-2.5-flash"
+    ./cbp "Explain why C is suitable for lightweight CLI tools."
 
-export GEMINI_API_KEY="your_api_key_here"
-./cbp "سلام، در یک جمله کوتاه خودت را معرفی کن."
+### 2. Read prompt from file (-f)
 
-### تغییر مدل با GEMINI_MODEL
+    ./cbp -f prompt.txt
 
-export GEMINI_MODEL="gemini-2.5-flash"
-./cbp "یک نکته کوتاه درباره برنامه‌نویسی سی بگو."
+### 3. Read prompt from standard input (pipe / stdin)
+
+    printf "Summarize this text in one sentence.\n" | ./cbp
+
+## Exit Codes
+
+- 0: Request succeeded and response text was extracted without API errors.
+- 1: Invalid arguments, missing environment variable, empty/unreadable input, network/request failure, or Gemini API error response.
