@@ -90,161 +90,10 @@ static char *build_json_payload(const char *escaped_prompt) {
     return payload;
 }
 
-static int hex_val(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
 
-static bool parse_hex4(const char *s, unsigned int *out) {
-    unsigned int val = 0;
-    for (int i = 0; i < 4; i++) {
-        int hv = hex_val(s[i]);
-        if (hv < 0) return false;
-        val = (val << 4) | (unsigned int)hv;
-    }
-    *out = val;
-    return true;
-}
 
-static void append_utf8(char **buf, size_t *len, size_t *cap, unsigned int cp) {
-    unsigned char utf8[4];
-    size_t n = 0;
 
-    if (cp <= 0x7F) {
-        utf8[0] = (unsigned char)cp;
-        n = 1;
-    } else if (cp <= 0x7FF) {
-        utf8[0] = (unsigned char)(0xC0 | ((cp >> 6) & 0x1F));
-        utf8[1] = (unsigned char)(0x80 | (cp & 0x3F));
-        n = 2;
-    } else if (cp <= 0xFFFF) {
-        utf8[0] = (unsigned char)(0xE0 | ((cp >> 12) & 0x0F));
-        utf8[1] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
-        utf8[2] = (unsigned char)(0x80 | (cp & 0x3F));
-        n = 3;
-    } else if (cp <= 0x10FFFF) {
-        utf8[0] = (unsigned char)(0xF0 | ((cp >> 18) & 0x07));
-        utf8[1] = (unsigned char)(0x80 | ((cp >> 12) & 0x3F));
-        utf8[2] = (unsigned char)(0x80 | ((cp >> 6) & 0x3F));
-        utf8[3] = (unsigned char)(0x80 | (cp & 0x3F));
-        n = 4;
-    }
 
-    if (n == 0) return;
-
-    if (*len + n + 1 > *cap) {
-        size_t new_cap = (*cap == 0) ? 256 : (*cap * 2);
-        while (new_cap < *len + n + 1) {
-            new_cap *= 2;
-        }
-        char *tmp = realloc(*buf, new_cap);
-        if (!tmp) return;
-        *buf = tmp;
-        *cap = new_cap;
-    }
-
-    memcpy(*buf + *len, utf8, n);
-    *len += n;
-    (*buf)[*len] = '\0';
-}
-
-static char *json_unescape_string(const char *start, const char *end) {
-    size_t cap = (size_t)(end - start) + 16;
-    char *out = malloc(cap);
-    if (!out) return NULL;
-    size_t len = 0;
-    out[0] = '\0';
-
-    const char *p = start;
-    while (p < end) {
-        if (*p == '\\' && (p + 1) < end) {
-            p++;
-            switch (*p) {
-                case '"':  append_utf8(&out, &len, &cap, '"');  p++; break;
-                case '\\': append_utf8(&out, &len, &cap, '\\'); p++; break;
-                case '/':  append_utf8(&out, &len, &cap, '/');  p++; break;
-                case 'b':  append_utf8(&out, &len, &cap, '\b'); p++; break;
-                case 'f':  append_utf8(&out, &len, &cap, '\f'); p++; break;
-                case 'n':  append_utf8(&out, &len, &cap, '\n'); p++; break;
-                case 'r':  append_utf8(&out, &len, &cap, '\r'); p++; break;
-                case 't':  append_utf8(&out, &len, &cap, '\t'); p++; break;
-                case 'u': {
-                    if ((p + 4) < end) {
-                        unsigned int cp = 0;
-                        if (parse_hex4(p + 1, &cp)) {
-                            p += 5;
-                            if (cp >= 0xD800 && cp <= 0xDBFF && (p + 6) <= end &&
-                                p[0] == '\\' && p[1] == 'u') {
-                                unsigned int low = 0;
-                                if (parse_hex4(p + 2, &low) && low >= 0xDC00 && low <= 0xDFFF) {
-                                    cp = 0x10000 + (((cp - 0xD800) << 10) | (low - 0xDC00));
-                                    p += 6;
-                                }
-                            }
-                            append_utf8(&out, &len, &cap, cp);
-                            break;
-                        }
-                    }
-                    append_utf8(&out, &len, &cap, (unsigned char)*p);
-                    p++;
-                    break;
-                }
-                default:
-                    append_utf8(&out, &len, &cap, (unsigned char)*p);
-                    p++;
-                    break;
-            }
-        } else {
-            append_utf8(&out, &len, &cap, (unsigned char)*p);
-            p++;
-        }
-    }
-
-    return out;
-}
-
-static bool extract_gemini_text(const char *json_str, char **out_text) {
-    if (!json_str || !out_text) return false;
-    *out_text = NULL;
-
-    const char *search = json_str;
-    while ((search = strstr(search, "\"text\"")) != NULL) {
-        const char *p = search + 6;
-        while (*p && isspace((unsigned char)*p)) p++;
-        if (*p != ':') {
-            search += 6;
-            continue;
-        }
-        p++;
-        while (*p && isspace((unsigned char)*p)) p++;
-        if (*p != '"') {
-            search += 6;
-            continue;
-        }
-        p++;
-
-        const char *q = p;
-        while (*q) {
-            if (*q == '\\') {
-                if (*(q + 1) != '\0') {
-                    q += 2;
-                    continue;
-                }
-                break;
-            }
-            if (*q == '"') {
-                *out_text = json_unescape_string(p, q);
-                return (*out_text != NULL);
-            }
-            q++;
-        }
-        search += 6;
-    }
-
-    return false;
-}
 
 static const char *resolve_model_name(void) {
     const char *env_model = getenv("GEMINI_MODEL");
@@ -412,7 +261,7 @@ int query_gemini(const char *prompt, const char *api_key, const char *model) {
     int exit_code = 0;
     if (res == CURLE_OK) {
         char *clean_text = NULL;
-        if (!cbp_json_has_api_error(chunk.memory) && extract_gemini_text(chunk.memory, &clean_text)) {
+        if (!cbp_json_has_api_error(chunk.memory) && cbp_json_extract_gemini_text_alloc(chunk.memory, &clean_text)) {
             printf("\n%s\n", clean_text);
             free(clean_text);
         } else {
