@@ -53,4 +53,22 @@ set -e
 [ "$empty_stdin_rc" -ne 0 ]
 echo "$empty_stdin_out" | grep -qiE "empty|usage"
 
+# 6. Empty file with -f should fail cleanly (non-zero)
+EMPTY_FILE="$TMP_WORK/empty.txt"
+: > "$EMPTY_FILE"
+set +e
+empty_file_out="$(env GEMINI_API_KEY="AIzaInvalidKeyForTest" "$BIN" -f "$EMPTY_FILE" 2>&1)"
+empty_file_rc=$?
+set -e
+[ "$empty_file_rc" -ne 0 ]
+echo "$empty_file_out" | grep -qiE "empty|usage|error"
+
+# 7. Invalid flag should fail cleanly (non-zero)
+set +e
+bad_flag_out="$("$BIN" --definitely-invalid-flag 2>&1)"
+bad_flag_rc=$?
+set -e
+[ "$bad_flag_rc" -ne 0 ]
+echo "$bad_flag_out" | grep -qiE "unknown|invalid|unrecognized|usage|error"
+
 echo "[OK] CLI integration checks passed."
