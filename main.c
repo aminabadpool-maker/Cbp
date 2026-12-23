@@ -7,6 +7,8 @@
 #include <curl/curl.h>
 #include "http_curl.h"
 #include "json.h"
+#include "cli.h"
+#include "config.h"
 
 struct MemoryStruct {
     char *memory;
@@ -95,68 +97,8 @@ static char *build_json_payload(const char *escaped_prompt) {
 
 
 
-static const char *resolve_model_name(void) {
-    const char *env_model = getenv("GEMINI_MODEL");
-    if (env_model && env_model[0] != '\0') {
-        return env_model;
-    }
-    return "gemini-1.5-flash";
-}
 
-static char *read_stream_all(FILE *fp) {
-    size_t cap = 1024;
-    size_t len = 0;
-    char *buf = malloc(cap);
-    if (!buf) return NULL;
-    buf[0] = '\0';
 
-    char tmp[1024];
-    while (true) {
-        size_t n = fread(tmp, 1, sizeof(tmp), fp);
-        if (n > 0) {
-            if (len + n + 1 > cap) {
-                size_t new_cap = cap * 2;
-                while (new_cap < len + n + 1) {
-                    new_cap *= 2;
-                }
-                char *grown = realloc(buf, new_cap);
-                if (!grown) {
-                    free(buf);
-                    return NULL;
-                }
-                buf = grown;
-                cap = new_cap;
-            }
-            memcpy(buf + len, tmp, n);
-            len += n;
-            buf[len] = '\0';
-        }
-        if (n < sizeof(tmp)) {
-            if (ferror(fp)) {
-                free(buf);
-                return NULL;
-            }
-            break;
-        }
-    }
-
-    return buf;
-}
-
-static char *read_file_all(const char *path) {
-    FILE *fp = fopen(path, "rb");
-    if (!fp) {
-        fprintf(stderr, "[!] Error: Cannot open prompt file '%s'.\n", path);
-        return NULL;
-    }
-    char *content = read_stream_all(fp);
-    fclose(fp);
-    if (!content) {
-        fprintf(stderr, "[!] Error: Failed while reading prompt file '%s'.\n", path);
-        return NULL;
-    }
-    return content;
-}
 
 static void trim_trailing_newlines(char *s) {
     if (!s) return;
@@ -285,25 +227,36 @@ int query_gemini(const char *prompt, const char *api_key, const char *model) {
 }
 
 int main(int argc, char *argv[]) {
+    cbp_cli_args cli_args;
+    if (cbp_cli_parse(argc, argv, &cli_args) != 0) {
+        cbp_cli_print_usage(argv[0]);
+        return 1;
+    }
+    if (cli_args.show_help) {
+        cbp_cli_print_usage(argv[0]);
+        return 0;
+    }
+
     char *prompt_buf = NULL;
     const char *prompt = NULL;
+    size_t prompt_len = 0;
 
-    if (argc >= 3 && strcmp(argv[1], "-f") == 0) {
-        prompt_buf = read_file_all(argv[2]);
-        if (!prompt_buf) return 1;
-        trim_trailing_newlines(prompt_buf);
-        prompt = prompt_buf;
-    } else if (argc >= 2 && strcmp(argv[1], "-") != 0) {
-        prompt = argv[1];
-    } else {
-        if (isatty(STDIN_FILENO)) {
-            printf("Usage:\n");
-            printf("  %s \"Your prompt here\"\n", argv[0]);
-            printf("  %s -f path/to/prompt.txt\n", argv[0]);
-            printf("  echo \"Your prompt\" | %s\n", argv[0]);
+    if (cli_args.file_path) {
+        prompt_buf = cbp_read_file_alloc(cli_args.file_path, &prompt_len);
+        if (!prompt_buf) {
+            fprintf(stderr, "[!] Error: Failed to read prompt file: %s\n", cli_args.file_path);
             return 1;
         }
-        prompt_buf = read_stream_all(stdin);
+        trim_trailing_newlines(prompt_buf);
+        prompt = prompt_buf;
+    } else if (cli_args.prompt_arg) {
+        prompt = cli_args.prompt_arg;
+    } else {
+        if (isatty(STDIN_FILENO)) {
+            cbp_cli_print_usage(argv[0]);
+            return 1;
+        }
+        prompt_buf = cbp_read_stdin_alloc(&prompt_len);
         if (!prompt_buf) {
             fprintf(stderr, "[!] Error: Failed to read prompt from stdin.\n");
             return 1;
@@ -318,15 +271,16 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    const char *api_key = getenv("GEMINI_API_KEY");
-    if (!api_key || strlen(api_key) == 0) {
-        printf("[!] Error: GEMINI_API_KEY environment variable is not set.\n");
-        printf("    Run: export GEMINI_API_KEY='your_api_key'\n");
+    cbp_config cfg;
+    if (cbp_config_load(&cfg) != 0) {
+        fprintf(stderr, "[!] Error: GEMINI_API_KEY environment variable is not set.\n");
+        fprintf(stderr, "    Run: export GEMINI_API_KEY='your_api_key'\n");
         free(prompt_buf);
         return 1;
     }
 
-    const char *model = resolve_model_name();
+    const char *api_key = cfg.api_key;
+    const char *model = cfg.model;
 
     if (curl_global_init(CURL_GLOBAL_ALL) != CURLE_OK) {
         fprintf(stderr, "[!] Error: Failed to initialize global libcurl state.\n");
