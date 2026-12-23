@@ -5,6 +5,7 @@
 #include <ctype.h>
 #include <unistd.h>
 #include <curl/curl.h>
+#include "http_curl.h"
 
 struct MemoryStruct {
     char *memory;
@@ -388,7 +389,26 @@ int query_gemini(const char *prompt, const char *api_key, const char *model) {
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
 
     printf("[*] Sending request to Gemini API (%s) via Cbp...\n", model);
-    CURLcode res = curl_easy_perform(curl);
+    cbp_http_result http_res = cbp_curl_post_with_retry(curl, 2, 500);
+    CURLcode res = http_res.curl_code;
+
+    if (res != CURLE_OK) {
+        fprintf(stderr, "[!] Network error after %d attempt(s): %s\n",
+                http_res.attempts, curl_easy_strerror(res));
+    } else if (http_res.http_status < 200 || http_res.http_status >= 300) {
+        const char *body = chunk.memory ? chunk.memory : "";
+        int looks_like_html = (strncmp(body, "<!DOCTYPE", 9) == 0 ||
+                               strncmp(body, "<html", 5) == 0 ||
+                               body[0] == '<');
+        fprintf(stderr, "[!] HTTP %ld after %d attempt(s).\n",
+                http_res.http_status, http_res.attempts);
+        if (looks_like_html) {
+            fprintf(stderr, "[!] Server returned HTML error page (suppressed).\n");
+        } else if (body[0] != '\0') {
+            fprintf(stderr, "[!] API error body: %.512s\n", body);
+        }
+        res = CURLE_HTTP_RETURNED_ERROR;
+    }
 
     int exit_code = 0;
     if (res == CURLE_OK) {

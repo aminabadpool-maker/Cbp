@@ -1,16 +1,16 @@
 CC = gcc
-CFLAGS = -std=c11 -O2 -Wall -Wextra -Werror
+CFLAGS = -std=c11 -O2 -Isrc -Wall -Wextra -Werror
 LIBS = -lcurl
 TARGET = cbp
-SRC = main.c
+SRCS = main.c src/http_curl.c
 
 all: $(TARGET)
 
-$(TARGET): $(SRC)
-	$(CC) $(CFLAGS) $(SRC) -o $(TARGET) $(LIBS)
+$(TARGET): $(SRCS)
+	$(CC) $(CFLAGS) $(SRCS) -o $(TARGET) $(LIBS)
 
-asan: $(SRC)
-	$(CC) $(CFLAGS) -g -fsanitize=address,undefined $(SRC) -o $(TARGET)_asan $(LIBS)
+asan: $(SRCS)
+	$(CC) $(CFLAGS) -g -fsanitize=address,undefined $(SRCS) -o $(TARGET)_asan $(LIBS)
 
 clean:
 	rm -f $(TARGET) $(TARGET)_asan
