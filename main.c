@@ -384,6 +384,8 @@ int query_gemini(const char *prompt, const char *api_key, const char *model) {
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, WriteMemoryCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void *)&chunk);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, "Cbp-Client/1.4");
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
 
     printf("[*] Sending request to Gemini API (%s) via Cbp...\n", model);
     CURLcode res = curl_easy_perform(curl);
