@@ -20,3 +20,6 @@ test: $(TEST_SRCS)
 
 clean:
 	rm -f $(TARGET) $(TARGET)_asan $(TARGET)_test
+.PHONY: test-cli
+test-cli:
+	bash tests/test_cli_integration.sh
