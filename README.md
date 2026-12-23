@@ -31,3 +31,14 @@ Lightweight C CLI client for the Gemini API using libcurl with minimal runtime d
 
 - 0: Request succeeded and response text was extracted without API errors.
 - 1: Invalid arguments, missing environment variable, empty/unreadable input, network/request failure, or Gemini API error response.
+
+## CLI Usage
+
+- `make` to build `cbp`
+- `./cbp --help` for options
+- `./cbp -f prompt.txt` to read from a file
+- `printf "Summarize this\n" | ./cbp` for stdin
+
+## CI & Testing
+
+- `make ci && make clean` to run unit and CLI integration checks
