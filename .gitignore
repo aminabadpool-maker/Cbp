@@ -1,1 +1,4 @@
 cbp
+cbp_asan
+*.o
+*.bak
