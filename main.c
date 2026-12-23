@@ -1,7 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdbool.h>
 #include <ctype.h>
 #include <unistd.h>
 #include <curl/curl.h>
@@ -91,14 +90,6 @@ static char *build_json_payload(const char *escaped_prompt) {
     snprintf(payload, total_len, "%s%s%s", prefix, escaped_prompt, suffix);
     return payload;
 }
-
-
-
-
-
-
-
-
 
 static void trim_trailing_newlines(char *s) {
     if (!s) return;
