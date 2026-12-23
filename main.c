@@ -269,7 +269,9 @@ int query_gemini(const char *prompt, const char *api_key, const char *model) {
             exit_code = 1;
         }
     } else {
-        fprintf(stderr, "[!] Request failed: %s\n", curl_easy_strerror(res));
+        if (res != CURLE_HTTP_RETURNED_ERROR) {
+            fprintf(stderr, "[!] Request failed: %s\n", curl_easy_strerror(res));
+        }
         exit_code = 1;
     }
 
