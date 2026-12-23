@@ -23,3 +23,5 @@ clean:
 .PHONY: test-cli
 test-cli:
 	bash tests/test_cli_integration.sh
+.PHONY: ci
+ci: test test-cli
