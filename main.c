@@ -6,6 +6,7 @@
 #include <unistd.h>
 #include <curl/curl.h>
 #include "http_curl.h"
+#include "json.h"
 
 struct MemoryStruct {
     char *memory;
@@ -397,9 +398,7 @@ int query_gemini(const char *prompt, const char *api_key, const char *model) {
                 http_res.attempts, curl_easy_strerror(res));
     } else if (http_res.http_status < 200 || http_res.http_status >= 300) {
         const char *body = chunk.memory ? chunk.memory : "";
-        int looks_like_html = (strncmp(body, "<!DOCTYPE", 9) == 0 ||
-                               strncmp(body, "<html", 5) == 0 ||
-                               body[0] == '<');
+        int looks_like_html = cbp_json_looks_like_html(body);
         fprintf(stderr, "[!] HTTP %ld after %d attempt(s).\n",
                 http_res.http_status, http_res.attempts);
         if (looks_like_html) {
@@ -413,7 +412,7 @@ int query_gemini(const char *prompt, const char *api_key, const char *model) {
     int exit_code = 0;
     if (res == CURLE_OK) {
         char *clean_text = NULL;
-        if (strstr(chunk.memory, "\"error\"") == NULL && extract_gemini_text(chunk.memory, &clean_text)) {
+        if (!cbp_json_has_api_error(chunk.memory) && extract_gemini_text(chunk.memory, &clean_text)) {
             printf("\n%s\n", clean_text);
             free(clean_text);
         } else {
