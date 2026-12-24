@@ -1,6 +1,8 @@
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "http_curl.h"
 #include <stdio.h>
-#define _POSIX_C_SOURCE 199309L
 #include <time.h>
 
 static void sleep_ms(long ms) {
