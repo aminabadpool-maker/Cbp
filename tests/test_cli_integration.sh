@@ -14,10 +14,12 @@ trap cleanup EXIT
 make test
 make asan
 BIN="$REPO_DIR/cbp_asan"
+# libcurl's TLS dependencies may retain process-lifetime allocations under LSan.
+export ASAN_OPTIONS="${ASAN_OPTIONS:+$ASAN_OPTIONS:}detect_leaks=0"
 
 # 1. --help / -h
-"$BIN" --help 2>&1 | grep -q "Usage:"
-"$BIN" -h 2>&1 | grep -q "Usage:"
+"$BIN" --help 2>&1 | grep "Usage:" >/dev/null
+"$BIN" -h 2>&1 | grep "Usage:" >/dev/null
 
 # 2. Missing file with -f
 set +e
